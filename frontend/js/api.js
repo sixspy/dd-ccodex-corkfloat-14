@@ -41,8 +41,27 @@ const CorkApi = {
   steamClose(id) { return this.json(`/api/steam/batches/${id}/close`, { method: 'POST' }); },
   stacks() { return this.json('/api/stacks'); },
   stackPlace(body) { return this.json('/api/stacks', { method: 'POST', body: JSON.stringify(body) }); },
+  palletFlows(stackId) {
+    const q = stackId ? `?stack_id=${stackId}` : '';
+    return this.json('/api/stack/flows' + q);
+  },
   ship(body) { return this.json('/api/ship/orders', { method: 'POST', body: JSON.stringify(body) }); },
   ships() { return this.json('/api/ship/orders'); },
+  alignManifests(status) {
+    const q = status ? `?status=${encodeURIComponent(status)}` : '';
+    return this.json('/api/align/manifests' + q);
+  },
+  alignCreate(body) { return this.json('/api/align/manifests', { method: 'POST', body: JSON.stringify(body) }); },
+  alignConfirm(code) { return this.json(`/api/align/manifests/${encodeURIComponent(code)}/confirm`, { method: 'POST' }); },
+  alignCancel(code) { return this.json(`/api/align/manifests/${encodeURIComponent(code)}/cancel`, { method: 'POST' }); },
+  alignReconcile(bizDate) {
+    const q = bizDate ? `?biz_date=${encodeURIComponent(bizDate)}` : '';
+    return this.json('/api/align/reconcile' + q);
+  },
+  alignMirages(bizDate) {
+    const q = bizDate ? `?biz_date=${encodeURIComponent(bizDate)}` : '';
+    return this.json('/api/align/mirages' + q);
+  },
   stubs() { return Promise.all([this.json('/api/stubs/density'), this.json('/api/stubs/optic')]); },
   handbook() { return this.json('/api/handbook'); },
   blankDetail(id) { return this.json(`/api/blanks/${id}`); },

@@ -1,4 +1,4 @@
-"""批次写锁：冲坯 / 浮选槽 / 垛位争用。"""
+"""批次写锁：冲坯 / 浮选槽 / 垛位争用；cf_f14 出库托盘对齐锁复用 flow_locks。"""
 from __future__ import annotations
 
 import sqlite3
@@ -25,6 +25,36 @@ def acquire(conn: sqlite3.Connection, lock_key: str, holder: str, note: str = ""
     )
     conn.commit()
     return dict(conn.execute("SELECT * FROM flow_locks WHERE lock_key=?", (lock_key,)).fetchone())
+
+
+def acquire_exclusive(
+    conn: sqlite3.Connection, lock_key: str, holder: str, note: str = ""
+) -> dict:
+    """cf_f14 对齐锁：靠 lock_key 唯一约束原子抢占，他人持锁即拒绝。
+
+    与 :func:`acquire` 不同，这里不做 ON CONFLICT 覆盖、也不自行提交，
+    必须在调用方的 ``BEGIN IMMEDIATE`` 事务内使用，随事务一起提交/回滚，
+    从而保证「锁保护的两侧写入」与锁的释放是同一笔。
+    """
+    try:
+        conn.execute(
+            "INSERT INTO flow_locks(lock_key, holder, note, since) VALUES(?,?,?,?)",
+            (lock_key, holder, note, _now()),
+        )
+    except sqlite3.IntegrityError as e:
+        row = conn.execute(
+            "SELECT holder FROM flow_locks WHERE lock_key=?", (lock_key,)
+        ).fetchone()
+        who = row["holder"] if row else "未知"
+        raise RuleError(f"出库托盘对齐锁争用：{lock_key} 已被 {who} 占用") from e
+    return dict(
+        conn.execute("SELECT * FROM flow_locks WHERE lock_key=?", (lock_key,)).fetchone()
+    )
+
+
+def release_lock_row(conn: sqlite3.Connection, lock_key: str) -> None:
+    """删除对齐锁行（不提交，由调用方事务统一提交）。"""
+    conn.execute("DELETE FROM flow_locks WHERE lock_key=?", (lock_key,))
 
 
 def release(conn: sqlite3.Connection, lock_key: str, holder: str) -> None:

@@ -24,6 +24,24 @@ def dashboard(conn: sqlite3.Connection) -> dict[str, Any]:
     open_float = conn.execute(
         "SELECT COUNT(*) AS c FROM float_runs WHERE status='浮选中'"
     ).fetchone()["c"]
+    align_manifests = conn.execute(
+        "SELECT COUNT(*) AS c FROM align_manifests"
+    ).fetchone()["c"]
+    align_aligned = conn.execute(
+        "SELECT COUNT(*) AS c FROM align_manifests WHERE status='已对齐'"
+    ).fetchone()["c"]
+    align_pending = conn.execute(
+        "SELECT COUNT(*) AS c FROM align_manifests WHERE status='意向'"
+    ).fetchone()["c"]
+    try:
+        from backend import align_flow
+
+        align_mirage = sum(
+            align_flow.scan_mirages(conn)["summary"][k]
+            for k in ("outbound_mirage", "pallet_mirage", "false_complete", "cross_day")
+        )
+    except Exception:  # 新表尚未引导时不拖垮总览
+        align_mirage = 0
     return {
         "blanks": blanks,
         "float_sealed": sealed,
@@ -31,6 +49,10 @@ def dashboard(conn: sqlite3.Connection) -> dict[str, Any]:
         "stacks": stacks,
         "grains_in_yard": grains_left,
         "open_float_runs": open_float,
+        "align_manifests": align_manifests,
+        "align_aligned": align_aligned,
+        "align_pending": align_pending,
+        "align_mirage": align_mirage,
         "stages": PROCESS_STAGES,
         "blurb": DOMAIN_BLURB.strip(),
     }

@@ -23,6 +23,8 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     conn = sqlite3.connect(str(p), check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    # cf_f14：出库托盘对齐锁并发时，写竞争等待而非立刻 database is locked
+    conn.execute("PRAGMA busy_timeout = 8000")
     return conn
 
 
@@ -129,7 +131,42 @@ CREATE TABLE IF NOT EXISTS ship_orders (
   customer TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT '已扣垛',
   created_at TEXT NOT NULL,
-  operator TEXT DEFAULT ''
+  operator TEXT DEFAULT '',
+  biz_date TEXT NOT NULL DEFAULT '',
+  manifest_code TEXT NOT NULL DEFAULT ''
+);
+
+-- cf_f14：托盘台账扣减流水（托盘扣减单），与出库粒数单经对齐联单同笔对上
+CREATE TABLE IF NOT EXISTS pallet_ledger_flows (
+  id INTEGER PRIMARY KEY,
+  flow_code TEXT NOT NULL UNIQUE,
+  stack_id INTEGER NOT NULL REFERENCES finish_stacks(id),
+  direction TEXT NOT NULL DEFAULT '扣减',
+  grains INTEGER NOT NULL,
+  biz_date TEXT NOT NULL,
+  ref_order_code TEXT NOT NULL DEFAULT '',
+  manifest_code TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT '已扣',
+  operator TEXT DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+-- cf_f14：出库粒数 ↔ 托盘扣减 对齐意图联单（联单边主表）
+CREATE TABLE IF NOT EXISTS align_manifests (
+  id INTEGER PRIMARY KEY,
+  manifest_code TEXT NOT NULL UNIQUE,
+  order_code TEXT NOT NULL,
+  stack_id INTEGER NOT NULL REFERENCES finish_stacks(id),
+  grains_out INTEGER NOT NULL,
+  customer TEXT NOT NULL DEFAULT '',
+  biz_date TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT '意向',
+  ship_id INTEGER,
+  pallet_flow_id INTEGER,
+  aligned_at TEXT NOT NULL DEFAULT '',
+  operator TEXT DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS density_stub_log (
@@ -171,6 +208,10 @@ CREATE INDEX IF NOT EXISTS idx_aperture_blank ON aperture_picks(blank_id, mode);
 CREATE INDEX IF NOT EXISTS idx_steam_blank ON steam_batches(blank_id, closed);
 CREATE INDEX IF NOT EXISTS idx_stacks_blank ON finish_stacks(blank_id);
 CREATE INDEX IF NOT EXISTS idx_ship_stack ON ship_orders(stack_id);
+-- idx_ship_manifest 依赖 cf_f14 新增列，旧库由 _migrate_extras 在 ALTER 后创建
+CREATE INDEX IF NOT EXISTS idx_pallet_flow_stack ON pallet_ledger_flows(stack_id);
+CREATE INDEX IF NOT EXISTS idx_pallet_flow_manifest ON pallet_ledger_flows(manifest_code);
+CREATE INDEX IF NOT EXISTS idx_align_manifest_status ON align_manifests(status, biz_date);
 """
 
 
@@ -179,6 +220,21 @@ def _migrate_extras(conn: sqlite3.Connection) -> None:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(cork_blanks)")}
     if "origin_year" not in cols:
         conn.execute("ALTER TABLE cork_blanks ADD COLUMN origin_year INTEGER DEFAULT 2024")
+
+    # cf_f14：旧库 ship_orders 补业务日 / 联单号，并按创建时间回填业务日
+    ship_cols = {r[1] for r in conn.execute("PRAGMA table_info(ship_orders)")}
+    if "biz_date" not in ship_cols:
+        conn.execute("ALTER TABLE ship_orders ADD COLUMN biz_date TEXT NOT NULL DEFAULT ''")
+    if "manifest_code" not in ship_cols:
+        conn.execute("ALTER TABLE ship_orders ADD COLUMN manifest_code TEXT NOT NULL DEFAULT ''")
+    conn.execute(
+        "UPDATE ship_orders SET biz_date = substr(created_at, 1, 10) "
+        "WHERE biz_date = '' OR biz_date IS NULL"
+    )
+    # 新列就绪后再建依赖它的索引（新旧库均幂等）
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_ship_manifest ON ship_orders(manifest_code)"
+    )
 
 
 def apply_schema(conn: sqlite3.Connection) -> None:
@@ -225,6 +281,8 @@ def load_seed(conn: sqlite3.Connection, path: Path | None = None) -> None:
         ("steam_batches", "steam_batches"),
         ("finish_stacks", "finish_stacks"),
         ("ship_orders", "ship_orders"),
+        ("pallet_ledger_flows", "pallet_ledger_flows"),
+        ("align_manifests", "align_manifests"),
     ):
         rows = data.get(key, [])
         if rows and conn.execute(f"SELECT COUNT(*) AS c FROM {table}").fetchone()["c"] == 0:

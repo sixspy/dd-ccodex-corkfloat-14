@@ -76,6 +76,7 @@ createApp({
       <button class="nav-btn" :class="{active: tab==='steam'}" @click="setTab('steam')">蒸煮消毒</button>
       <button class="nav-btn" :class="{active: tab==='stack'}" @click="setTab('stack')">成品垛位</button>
       <button class="nav-btn" :class="{active: tab==='ship'}" @click="setTab('ship')">出库扣粒</button>
+      <button class="nav-btn" :class="{active: tab==='reconcile'}" @click="setTab('reconcile')">对账对齐</button>
       <button class="nav-btn" :class="{active: tab==='book'}" @click="setTab('book')">手册空桩</button>
       <button class="nav-btn" style="margin-top:auto" @click="logout">退出</button>
     </aside>
@@ -86,8 +87,11 @@ createApp({
         <div class="stat"><span>已封存</span><strong>{{dash.float_sealed}}</strong></div>
         <div class="stat"><span>正式检选</span><strong>{{dash.formal_picks}}</strong></div>
         <div class="stat"><span>在垛粒</span><strong>{{dash.grains_in_yard}}</strong></div>
+        <div class="stat"><span>已对齐联单</span><strong>{{dash.align_aligned || 0}}</strong></div>
+        <div class="stat"><span>待确认意向</span><strong>{{dash.align_pending || 0}}</strong></div>
+        <div class="stat"><span>对齐异常/假象</span><strong :style="{color: dash.align_mirage ? '#a33' : '#1f6b5c'}">{{dash.align_mirage || 0}}</strong></div>
         <p style="margin-top:.8rem;font-size:.88rem;line-height:1.55;color:#3d4f45">{{dash.blurb}}</p>
-        <p style="margin-top:.5rem;font-size:.85rem;color:#5a6b60">主链：冲坯 → 浮选封存 → 孔径检选 → 蒸煮消毒 → 成品垛位 → 出库扣粒</p>
+        <p style="margin-top:.5rem;font-size:.85rem;color:#5a6b60">主链：冲坯 → 浮选封存 → 孔径检选 → 蒸煮消毒 → 成品垛位 → 出库扣粒（cf_f14：粒数单与托盘台账经对齐联单同笔、同日收口）</p>
       </div>
       <ViewBlankDesk v-if="tab==='blank'" :can-write="canWrite" />
       <ViewFloatSeal v-if="tab==='float'" :can-write="canWrite" />
@@ -95,6 +99,7 @@ createApp({
       <ViewSteamDesk v-if="tab==='steam'" :can-write="canWrite" />
       <ViewStackDesk v-if="tab==='stack'" :can-write="canWrite" :dash="dash" />
       <ViewShipDesk v-if="tab==='ship'" :can-write="canWrite" />
+      <ViewReconcileDesk v-if="tab==='reconcile'" :can-write="canWrite" />
       <ViewHandbookPanel v-if="tab==='book'" />
     </main>
   </div>
@@ -106,5 +111,6 @@ createApp({
   .component("ViewSteamDesk", ViewSteamDesk)
   .component("ViewStackDesk", ViewStackDesk)
   .component("ViewShipDesk", ViewShipDesk)
+  .component("ViewReconcileDesk", ViewReconcileDesk)
   .component("ViewHandbookPanel", ViewHandbookPanel)
   .mount("#app");

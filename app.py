@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from backend import (
+    align_flow,
     aperture_flow,
     blank_flow,
     cork_ref,
@@ -32,14 +34,20 @@ ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / "frontend"
 
 app = FastAPI(title="软木塞浮选分选台", version="1.0.0")
-_conn: sqlite3.Connection | None = None
+
+# FastAPI 同步端点在线程池里并发执行；sqlite3 连接不可被多线程共用同一事务状态
+# （cf_f14 两人同时点对齐时会出现 "cannot start a transaction within a
+# transaction"）。这里按工作线程持有连接，并发写由 SQLite 写锁（busy_timeout +
+# BEGIN IMMEDIATE）与 align:stack:{id} 对齐锁共同仲裁。
+_app_tls = threading.local()
 
 
 def conn() -> sqlite3.Connection:
-    global _conn
-    if _conn is None:
-        _conn = bootstrap()
-    return _conn
+    c = getattr(_app_tls, "conn", None)
+    if c is None:
+        c = bootstrap()
+        _app_tls.conn = c
+    return c
 
 
 @app.on_event("startup")
@@ -381,6 +389,17 @@ def api_list_stacks(authorization: str | None = Header(None), x_token: str | Non
     return {"ok": True, "items": stack_flow.list_stacks(conn())}
 
 
+@app.get("/api/stack/flows")
+def api_stack_flows(
+    stack_id: int | None = None,
+    authorization: str | None = Header(None),
+    x_token: str | None = Header(None),
+):
+    """托盘台账扣减流水（托盘扣减单），cf_f14 对齐对账两侧之一。"""
+    _user(authorization, x_token)
+    return {"ok": True, "items": stack_flow.list_pallet_flows(conn(), stack_id)}
+
+
 class ShipBody(BaseModel):
     order_code: str
     stack_id: int
@@ -410,6 +429,94 @@ def api_ship(
 def api_ship_list(authorization: str | None = Header(None), x_token: str | None = Header(None)):
     _user(authorization, x_token)
     return {"ok": True, "items": ship_flow.list_orders(conn())}
+
+
+# ---------------------------------------------------------------------------
+# cf_f14 · 出库粒数 ↔ 托盘台账 对齐联单
+# ---------------------------------------------------------------------------
+
+class AlignIntentBody(BaseModel):
+    order_code: str
+    stack_id: int
+    grains_out: int = Field(gt=0)
+    customer: str = ""
+    biz_date: str | None = None
+    manifest_code: str | None = None
+    note: str = ""
+
+
+@app.get("/api/align/manifests")
+def api_align_list(
+    status: str | None = None,
+    authorization: str | None = Header(None),
+    x_token: str | None = Header(None),
+):
+    _user(authorization, x_token)
+    return {"ok": True, "items": align_flow.list_manifests(conn(), status)}
+
+
+@app.post("/api/align/manifests")
+def api_align_create(
+    body: AlignIntentBody,
+    authorization: str | None = Header(None),
+    x_token: str | None = Header(None),
+):
+    u = _user(authorization, x_token, write=True)
+    item = align_flow.create_intent(
+        conn(),
+        order_code=body.order_code,
+        stack_id=body.stack_id,
+        grains_out=body.grains_out,
+        customer=body.customer,
+        operator=u["username"],
+        biz_date=body.biz_date,
+        manifest_code=body.manifest_code,
+        note=body.note,
+    )
+    return {"ok": True, "item": item}
+
+
+@app.post("/api/align/manifests/{manifest_code}/confirm")
+def api_align_confirm(
+    manifest_code: str,
+    authorization: str | None = Header(None),
+    x_token: str | None = Header(None),
+):
+    u = _user(authorization, x_token, write=True)
+    result = align_flow.confirm_manifest(conn(), manifest_code, u["username"])
+    return {"ok": True, "item": result["manifest"], "ship_order": result["ship_order"],
+            "pallet_flow": result["pallet_flow"]}
+
+
+@app.post("/api/align/manifests/{manifest_code}/cancel")
+def api_align_cancel(
+    manifest_code: str,
+    authorization: str | None = Header(None),
+    x_token: str | None = Header(None),
+):
+    u = _user(authorization, x_token, write=True)
+    return {"ok": True, "item": align_flow.cancel_intent(conn(), manifest_code, u["username"])}
+
+
+@app.get("/api/align/reconcile")
+def api_align_reconcile(
+    biz_date: str | None = None,
+    authorization: str | None = Header(None),
+    x_token: str | None = Header(None),
+):
+    _user(authorization, x_token)
+    return {"ok": True, "data": align_flow.reconcile_report(conn(), biz_date)}
+
+
+@app.get("/api/align/mirages")
+def api_align_mirages(
+    biz_date: str | None = None,
+    authorization: str | None = Header(None),
+    x_token: str | None = Header(None),
+):
+    _user(authorization, x_token)
+    scan = align_flow.scan_mirages(conn(), biz_date)
+    return {"ok": True, "items": scan["findings"], "summary": scan["summary"]}
 
 
 @app.get("/api/stubs/density")
